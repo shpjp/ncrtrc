@@ -1,0 +1,69 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ncrtc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ncrtc_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-ncrtc}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ncrtc}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-ncrtc}:${POSTGRES_PASSWORD:-ncrtc_dev}@db:5432/${POSTGRES_DB:-ncrtc}
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+             if [ \"$$SEED_ON_STARTUP\" = \"true\" ]; then python -m app.seed; fi &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  frontend:
+    build: ./frontend
+    platform: linux/arm64
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    depends_on:
+      - api
+
+  tick:
+    build: ./backend
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-ncrtc}:${POSTGRES_PASSWORD:-ncrtc_dev}@db:5432/${POSTGRES_DB:-ncrtc}
+      TICK_INTERVAL_SEC: "7"
+      API_BASE_URL: http://api:8000
+    volumes:
+      - ./backend:/app
+      - ./scripts:/scripts
+    depends_on:
+      api:
+        condition: service_started
+    command: python /scripts/tick.py
+    profiles:
+      - live
+
+volumes:
+  pgdata:
+  frontend_node_modules:
